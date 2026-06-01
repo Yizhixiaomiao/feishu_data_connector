@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "version": "1.0.0",
+  "type": "data_connector",
+  "extraData": {
+    "dataSourceConfigUiUri": "https://localhost:5173",
+    "initHeight": 500,
+    "initWidth": 640
+  },
+  "protocol": {
+    "type": "http",
+    "httpProtocol": {
+      "uris": [
+        { "type": "tableMeta", "uri": "/api/table_meta" },
+        { "type": "records", "uri": "/api/records" }
+      ]
+    }
+  }
+}
