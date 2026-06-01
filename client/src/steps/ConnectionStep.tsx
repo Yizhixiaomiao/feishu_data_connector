@@ -89,6 +89,14 @@ const ConnectionStep: React.FC<Props> = ({ onNext, initialConfig }) => {
       const res = await api.testConnection(values);
       setTesting(false);
       if (res.code === 0 && res.data?.success) {
+        // If connection is not saved yet, save it first to get an id
+        if (!values.id) {
+          const saveRes = await api.saveConnection(values);
+          if (saveRes.code === 0) {
+            values.id = saveRes.data.id;
+            loadConnections();
+          }
+        }
         onNext(values);
       } else {
         message.error(res.msg?.zh || '连接失败，请检查配置');

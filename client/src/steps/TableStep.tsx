@@ -36,12 +36,24 @@ const TableStep: React.FC<Props> = ({ connection, onNext, onPrev, initialDatabas
     setLoadingDb(true);
     try {
       const res = await api.listDatabases(connection.id);
+      console.log('[loadDatabases] response:', JSON.stringify(res));
+      console.log('[loadDatabases] selectedDb:', selectedDb, 'connection.database:', connection.database);
       if (res.code === 0) {
         setDatabases(res.data);
-        if (!selectedDb && connection.database && res.data.includes(connection.database)) {
-          setSelectedDb(connection.database);
+        console.log('[loadDatabases] set databases:', res.data);
+        // Auto-select if: (1) connection has a matching database, or (2) only one database available
+        if (!selectedDb) {
+          if (connection.database && res.data.includes(connection.database)) {
+            setSelectedDb(connection.database);
+          } else if (res.data.length === 1) {
+            setSelectedDb(res.data[0]);
+          }
         }
+      } else {
+        console.error('[loadDatabases] API returned non-zero code:', res.code, res.msg);
       }
+    } catch (err) {
+      console.error('[loadDatabases] fetch error:', err);
     } finally {
       setLoadingDb(false);
     }
@@ -91,11 +103,8 @@ const TableStep: React.FC<Props> = ({ connection, onNext, onPrev, initialDatabas
           value={selectedDb || undefined}
           onChange={setSelectedDb}
           showSearch
-        >
-          {databases.map((db) => (
-            <Select.Option key={db} value={db}>{db}</Select.Option>
-          ))}
-        </Select>
+          options={databases.map(db => ({ label: db, value: db }))}
+        />
       </div>
       <div style={{ marginBottom: 16 }}>
         <label style={{ display: 'block', marginBottom: 4 }}>选择表</label>
@@ -107,11 +116,8 @@ const TableStep: React.FC<Props> = ({ connection, onNext, onPrev, initialDatabas
           onChange={setSelectedTable}
           showSearch
           disabled={!selectedDb}
-        >
-          {tables.map((t) => (
-            <Select.Option key={t} value={t}>{t}</Select.Option>
-          ))}
-        </Select>
+          options={tables.map(t => ({ label: t, value: t }))}
+        />
       </div>
       <div className="step-actions">
         <Button onClick={onPrev}>上一步</Button>

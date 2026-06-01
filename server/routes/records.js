@@ -9,7 +9,7 @@ const router = express.Router();
 
 router.post('/', async (req, res) => {
   if (!judgeEncryptSignValid(req)) {
-    return res.json({ code: 1254403, msg: { zh: '签名验证失败', en: 'Signature verification failed' } });
+    return res.json({ code: 1254403, msg: 'Signature verification failed' });
   }
 
   try {
@@ -21,7 +21,7 @@ router.post('/', async (req, res) => {
     const { host, port, username, password, database, tableName, fieldMappings } = datasourceConfig;
 
     if (!host || !username || !database || !tableName) {
-      return res.json({ code: 1254400, msg: { zh: '缺少必要配置参数', en: 'Missing required config' } });
+      return res.json({ code: 1254400, msg: 'Missing required config parameters' });
     }
 
     const offset = parseInt(params.pageToken || '0', 10);
@@ -56,7 +56,7 @@ router.post('/', async (req, res) => {
 
     res.json({
       code: 0,
-      msg: { zh: '成功', en: 'success' },
+      msg: '',
       data: {
         hasMore,
         nextPageToken: hasMore ? String(offset + PAGE_SIZE) : '',
@@ -66,7 +66,7 @@ router.post('/', async (req, res) => {
   } catch (err) {
     res.json({
       code: 1254500,
-      msg: { zh: `获取记录失败: ${err.message}`, en: `Failed to get records: ${err.message}` },
+      msg: `Failed to get records: ${err.message}`,
     });
   }
 });

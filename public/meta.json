@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "type": "data_connector",
   "extraData": {
-    "dataSourceConfigUiUri": "https://localhost:5173",
+    "dataSourceConfigUiUri": "https://appiontment.asia:3001",
     "initHeight": 500,
     "initWidth": 640
   },
