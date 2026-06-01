@@ -16,14 +16,14 @@
 - Node.js >= 18
 - npm >= 9
 - 可访问的 MySQL 5.7+ / 8.0+ 实例
-- 公网可访问的部署地址（飞书 Base 服务需要调用插件接口）
+- 公网可访问的部署地址 + HTTPS 证书（飞书 Base 服务需要调用插件接口）
 
 ## 项目结构
 
 ```
 feishu-data-connector/
 ├── server/                  # 后端 Express 服务
-│   ├── index.js             # 服务入口
+│   ├── index.js             # 服务入口（HTTP + HTTPS 双协议）
 │   ├── config.js            # 环境配置
 │   ├── request-sign.js      # 请求签名验证
 │   ├── services/
@@ -70,45 +70,27 @@ cd client && npm run dev
 
 ---
 
-## 部署指南
+## 生产环境部署指南
 
-### 环境变量配置
+本指南基于实际部署经验编写，记录了常见问题和解决方案。
 
-| 变量 | 默认值 | 说明 |
-|---|---|---|
-| `PORT` | 3000 | 后端服务监听端口 |
-| `SECRET_KEY` | 空 | 飞书请求签名密钥，发布时必须设置 |
-| `SQLITE_PATH` | ./data/connections.db | SQLite 数据库文件路径 |
-| `CORS_ORIGIN` | * | CORS 允许的来源 |
-| `NODE_ENV` | - | 生产环境设为 `production` |
+### 关键注意事项
 
-建议创建 `.env` 文件管理环境变量（已加入 .gitignore 不会提交）：
+> **⚠️ HTTPS 是必须的**
+> 飞书桌面客户端运行在 HTTPS 环境中，通过 iframe 加载前端页面。**如果前端地址是 HTTP，会被浏览器 Mixed Content 策略拦截**，表现为配置页面空白或无法获取服务信息。
+>
+> **⚠️ 必须使用受信任的 SSL 证书**
+> 自签名证书会导致飞书客户端拒绝连接（TLS 握手失败），表现为"无法获取服务信息"。必须使用正式签名的证书（如腾讯云、阿里云、Let's Encrypt 等）。
 
-```env
-PORT=3000
-SECRET_KEY=your_secret_key_here
-SQLITE_PATH=./data/connections.db
-CORS_ORIGIN=*
-NODE_ENV=production
-```
+### 部署清单
 
----
+#### 1. 前置准备
 
-### Linux 部署
-
-以下以 Ubuntu 22.04 为例，其他发行版类似。
-
-#### 1. 安装 Node.js
-
-```bash
-# 使用 NodeSource 安装 Node.js 20.x LTS
-curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
-sudo apt-get install -y nodejs
-
-# 验证
-node --version   # v20.x.x
-npm --version    # 10.x.x
-```
+- [ ] 一台有公网 IP 的服务器
+- [ ] 已安装 Node.js（推荐 v18+ LTS）
+- [ ] 已安装 MySQL（用于业务数据，不是项目依赖）
+- [ ] 一个域名，A 记录指向服务器公网 IP
+- [ ] SSL 证书（Nginx 格式），覆盖主域名和 www 子域名
 
 #### 2. 克隆项目并安装依赖
 
@@ -131,30 +113,64 @@ cd client && npm run build && cd ..
 
 构建产物在 `client/dist/` 目录。
 
-#### 4. 配置后端提供前端静态文件
+#### 4. 配置 SSL 证书
 
-构建完成后，需要让后端服务同时提供前端文件。修改 `server/index.js`，在现有静态文件中间件之后添加：
+将证书文件放到项目 `certs/` 目录下（文件名必须为 `server.crt` 和 `server.key`）：
 
-```javascript
-// 在 app.use(express.static(path.join(__dirname, '../public'))); 之后添加：
-app.use(express.static(path.join(__dirname, '../client/dist')));
+```bash
+mkdir -p certs
+
+# 腾讯云 Nginx 证书示例：
+# 解压后将 bundle.crt 和 key 复制为 server.crt 和 server.key
+cp your_domain_bundle.crt certs/server.crt
+cp your_domain.key certs/server.key
+chmod 600 certs/server.key
 ```
 
-或者使用 Nginx 反向代理分别提供前后端（推荐，见下方 Nginx 配置）。
+> **证书格式说明：** 腾讯云/阿里云申请的免费 SSL 证书选择 **Nginx** 格式下载，会包含 `.crt`（或 `.pem`）和 `.key` 两个文件。`.crt` 文件通常已包含中间证书（bundle），直接使用即可。
 
 #### 5. 配置环境变量
 
 ```bash
-cat > /opt/feishu-connector/.env << 'EOF'
+cat > .env << 'EOF'
+HOST=0.0.0.0
 PORT=3000
-SECRET_KEY=your_secret_key_here
-SQLITE_PATH=/opt/feishu-connector/data/connections.db
+HTTPS_PORT=3001
+SECRET_KEY=<随机生成的密钥>
+SQLITE_PATH=./data/connections.db
 CORS_ORIGIN=*
 NODE_ENV=production
 EOF
+
+# 创建数据目录
+mkdir -p data
 ```
 
-#### 6. 使用 systemd 管理服务（推荐）
+> **SECRET_KEY 生成：** `openssl rand -hex 32`，用于飞书请求签名验证，发布后必须设置。
+
+#### 6. 更新 meta.json
+
+修改 `public/meta.json` 中的 `dataSourceConfigUiUri` 为你的 HTTPS 域名和端口：
+
+```json
+{
+  "extraData": {
+    "dataSourceConfigUiUri": "https://your-domain.com:3001"
+  }
+}
+```
+
+> **端口说明：** 本项目默认 HTTP 监听 3000 端口，HTTPS 监听 3001 端口。如果使用 Nginx 反向代理（推荐），可以将 443 端口代理到 3001，这样 URL 中不需要带端口号。
+
+#### 7. 启动服务
+
+```bash
+node server/index.js
+```
+
+服务会同时启动 HTTP（3000）和 HTTPS（3001）两个端口。
+
+#### 8. 使用 systemd 管理进程（推荐）
 
 ```bash
 sudo cat > /etc/systemd/system/feishu-connector.service << EOF
@@ -177,54 +193,50 @@ StandardError=journal
 WantedBy=multi-user.target
 EOF
 
-# 加载并启动服务
 sudo systemctl daemon-reload
 sudo systemctl enable feishu-connector
 sudo systemctl start feishu-connector
 
-# 查看状态
+# 查看状态和日志
 sudo systemctl status feishu-connector
-
-# 查看日志
 sudo journalctl -u feishu-connector -f
 ```
 
-#### 7. 配置 Nginx 反向代理 + HTTPS（推荐）
+#### 9. 配置 Nginx 反向代理（推荐，去掉端口号）
 
-飞书要求插件服务使用 HTTPS。
-
-```bash
-sudo apt-get install -y nginx certbot python3-certbot-nginx
-```
-
-创建 Nginx 配置：
+如果希望 URL 不带端口号（如 `https://your-domain.com` 而不是 `https://your-domain.com:3001`），可以用 Nginx 代理：
 
 ```bash
+sudo apt-get install -y nginx
+
 sudo cat > /etc/nginx/sites-available/feishu-connector << 'EOF'
 server {
-    listen 80;
+    listen 443 ssl;
     server_name your-domain.com;
 
-    # 前端静态文件
-    location / {
-        root /opt/feishu-connector/client/dist;
-        index index.html;
-        try_files $uri $uri/ /index.html;
-    }
+    ssl_certificate     /path/to/your/cert/server.crt;
+    ssl_certificate_key /path/to/your/cert/server.key;
 
-    # 后端 API 代理
-    location /api/ {
-        proxy_pass http://127.0.0.1:3000;
+    location / {
+        proxy_pass https://127.0.0.1:3001;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 
-    # meta.json
-    location /meta.json {
-        proxy_pass http://127.0.0.1:3000;
+    # HTTP 重定向
+    location / {
+        if ($scheme = http) {
+            return 301 https://$host$request_uri;
+        }
     }
+}
+
+server {
+    listen 80;
+    server_name your-domain.com;
+    return 301 https://$host$request_uri;
 }
 EOF
 
@@ -232,17 +244,7 @@ sudo ln -sf /etc/nginx/sites-available/feishu-connector /etc/nginx/sites-enabled
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-申请 HTTPS 证书：
-
-```bash
-sudo certbot --nginx -d your-domain.com
-```
-
-Certbot 会自动修改 Nginx 配置启用 HTTPS 并设置自动续期。
-
-#### 8. 更新 meta.json
-
-部署完成后，修改 `public/meta.json` 中的 `dataSourceConfigUiUri` 为你的前端实际访问地址：
+使用 Nginx 代理后，`meta.json` 中的 `dataSourceConfigUiUri` 改为：
 
 ```json
 {
@@ -252,252 +254,88 @@ Certbot 会自动修改 Nginx 配置启用 HTTPS 并设置自动续期。
 }
 ```
 
-重启服务：
+重启服务使配置生效：
 
 ```bash
 sudo systemctl restart feishu-connector
 ```
 
----
-
-### Windows Server 部署
-
-以下以 Windows Server 2019/2022 为例。
-
-#### 1. 安装 Node.js
-
-```powershell
-# 下载 Node.js LTS 安装包
-# 访问 https://nodejs.org/ 下载 Windows Installer (.msi)
-# 或使用 winget 安装：
-winget install OpenJS.NodeJS.LTS
-
-# 安装完成后重新打开终端，验证
-node --version
-npm --version
-```
-
-#### 2. 克隆项目并安装依赖
-
-```powershell
-# 选择部署目录
-cd C:\
-mkdir feishu-connector
-cd feishu-connector
-
-git clone https://github.com/Yizhixiaomiao/feishu_data_connector.git .
-npm install
-cd client
-npm install
-cd ..
-```
-
-#### 3. 构建前端
-
-```powershell
-cd client
-npm run build
-cd ..
-```
-
-#### 4. 配置环境变量
-
-在项目根目录创建 `.env` 文件：
-
-```powershell
-@"
-PORT=3000
-SECRET_KEY=your_secret_key_here
-SQLITE_PATH=C:\feishu-connector\data\connections.db
-CORS_ORIGIN=*
-NODE_ENV=production
-"@ | Out-File -Encoding utf8 .env
-```
-
-#### 5. 使用 PM2 管理进程（推荐）
-
-PM2 是 Node.js 进程管理器，支持自动重启、日志管理、开机自启。
-
-```powershell
-# 安装 PM2
-npm install -g pm2 pm2-windows-startup
-
-# 安装 Windows 服务（需要管理员权限）
-pm2-startup install
-
-# 启动应用
-pm2 start server/index.js --name feishu-connector
-
-# 设置开机自启
-pm2 save
-
-# 常用命令
-pm2 status                    # 查看进程状态
-pm2 logs feishu-connector     # 查看日志
-pm2 restart feishu-connector  # 重启
-pm2 stop feishu-connector     # 停止
-pm2 delete feishu-connector   # 删除
-```
-
-> 注意：Windows 上 PM2 的 `pm2-startup` 需要以管理员权限运行 PowerShell。如果 `pm2-startup` 不可用，可使用下方的 NSSM 方案。
-
-#### 6. 替代方案：使用 NSSM 注册为 Windows 服务
-
-如果 PM2 开机自启有问题，可以使用 NSSM（Non-Sucking Service Manager）：
-
-```powershell
-# 下载 NSSM
-# 访问 https://nssm.cc/download 下载并解压
-
-# 安装服务（管理员权限 PowerShell）
-nssm install FeishuConnector
-
-# 在弹出的 GUI 中配置：
-# Path: C:\Program Files\nodejs\node.exe
-# Arguments: C:\feishu-connector\server\index.js
-# Startup directory: C:\feishu-connector
-# I/O 标签页设置日志输出文件
-
-# 或使用命令行配置：
-nssm set FeishuConnector AppDirectory C:\feishu-connector
-nssm set FeishuConnector AppParameters server/index.js
-nssm set FeishuConnector StartServiceAsUser .\YourUser
-nssm set FeishuConnector AppStdout C:\feishu-connector\logs\stdout.log
-nssm set FeishuConnector AppStderr C:\feishu-connector\logs\stderr.log
-
-# 启动服务
-nssm start FeishuConnector
-
-# 常用命令
-nssm status FeishuConnector    # 查看状态
-nssm restart FeishuConnector   # 重启
-nssm stop FeishuConnector      # 停止
-nssm remove FeishuConnector    # 删除服务
-```
-
-#### 7. 配置 IIS 反向代理 + HTTPS（推荐）
-
-飞书要求插件服务使用 HTTPS。Windows Server 上可使用 IIS 作为反向代理。
-
-**安装 IIS 和必要模块：**
-
-```powershell
-# 安装 IIS（管理员 PowerShell）
-Install-WindowsFeature -name Web-Server -IncludeManagementTools
-
-# 下载并安装 URL Rewrite 模块
-# https://www.iis.net/downloads/microsoft/url-rewrite
-
-# 下载并安装 Application Request Routing (ARR)
-# https://www.iis.net/downloads/microsoft/application-request-routing
-
-# 启用 ARR 代理功能
-Set-WebConfigurationProperty -pspath 'MACHINE/WEBROOT/APPHOST' -filter "system.webServer/proxy" -name "enabled" -value "True"
-```
-
-**配置 IIS 站点：**
-
-```powershell
-# 创建站点目录
-mkdir C:\inetpub\feishu-connector
-
-# 将前端构建产物复制到 IIS 目录
-Copy-Item C:\feishu-connector\client\dist\* C:\inetpub\feishu-connector\ -Recurse
-
-# 创建 web.config 配置反向代理
-@"
-<?xml version="1.0" encoding="UTF-8"?>
-<configuration>
-  <system.webServer>
-    <rewrite>
-      <rules>
-        <rule name="API Proxy" stopProcessing="true">
-          <match url="^api/(.*)" />
-          <action type="Rewrite" url="http://localhost:3000/api/{R:1}" />
-          <serverVariables>
-            <set name="HTTP_X_FORWARDED_PROTO" value="https" />
-          </serverVariables>
-        </rule>
-        <rule name="Meta Proxy" stopProcessing="true">
-          <match url="^meta.json" />
-          <action type="Rewrite" url="http://localhost:3000/meta.json" />
-        </rule>
-        <rule name="SPA Fallback" stopProcessing="true">
-          <match url=".*" />
-          <conditions logicalGrouping="MatchAll">
-            <add input="{REQUEST_FILENAME}" matchType="IsFile" negate="true" />
-            <add input="{REQUEST_FILENAME}" matchType="IsDirectory" negate="true" />
-          </conditions>
-          <action type="Rewrite" url="/index.html" />
-        </rule>
-      </rules>
-    </rewrite>
-    <staticContent>
-      <mimeMap fileExtension=".json" mimeType="application/json" />
-    </staticContent>
-  </system.webServer>
-</configuration>
-"@ | Out-File -Encoding utf8 C:\inetpub\feishu-connector\web.config
-
-# 在 IIS 中创建站点（使用 IIS 管理器或命令行）
-Import-Module WebAdministration
-New-Website -Name "FeishuConnector" -Port 80 -PhysicalPath "C:\inetpub\feishu-connector"
-```
-
-**配置 HTTPS 证书：**
-
-```powershell
-# 方式1：使用 Let's Encrypt（推荐）
-# 安装 win-acme: https://www.win-acme.com/
-# 运行 wacs.exe 按向导申请证书
-
-# 方式2：使用自签名证书（仅测试用）
-New-SelfSignedCertificate -DnsName "your-server.com" -CertStoreLocation "cert:\LocalMachine\My"
-
-# 方式3：导入已有证书
-# 在 IIS 管理器中绑定 HTTPS 443 端口并选择证书
-```
-
-#### 8. 更新 meta.json
-
-修改 `public/meta.json` 中的 `dataSourceConfigUiUri`：
-
-```json
-{
-  "extraData": {
-    "dataSourceConfigUiUri": "https://your-server.com"
-  }
-}
-```
-
-重启服务：
-
-```powershell
-pm2 restart feishu-connector
-# 或
-nssm restart FeishuConnector
-```
-
----
-
-### 防火墙配置
-
-**Linux (UFW)：**
+#### 10. 防火墙配置
 
 ```bash
+# 如果使用 Nginx 代理（推荐），只需开放 80 和 443
 sudo ufw allow 80/tcp
 sudo ufw allow 443/tcp
-# 不需要开放 3000 端口，Nginx 已做反向代理
+
+# 如果直接访问，需要开放 3001 端口
+sudo ufw allow 3001/tcp
 ```
 
-**Windows Server：**
+---
 
-```powershell
-# 开放 HTTP/HTTPS 端口
-New-NetFirewallRule -DisplayName "HTTP" -Direction Inbound -Protocol TCP -LocalPort 80 -Action Allow
-New-NetFirewallRule -DisplayName "HTTPS" -Direction Inbound -Protocol TCP -LocalPort 443 -Action Allow
-# 不需要开放 3000 端口，IIS 已做反向代理
+## 换服务器迁移指南
+
+从一台服务器迁移到另一台服务器，只需以下步骤：
+
+### 1. 备份数据
+
+```bash
+# 连接配置数据（SQLite 文件）
+cp /opt/feishu-connector/data/connections.db ./connections.db.bak
+
+# SSL 证书
+cp -r /opt/feishu-connector/certs/ ./certs.bak/
+
+# 环境变量
+cp /opt/feishu-connector/.env ./env.bak
 ```
+
+### 2. 新服务器部署
+
+1. 在新服务器上安装 Node.js
+2. 克隆项目到新服务器
+3. 安装依赖：`npm install && cd client && npm install && cd ..`
+4. 构建前端：`cd client && npm run build && cd ..`
+5. 恢复备份数据：
+   ```bash
+   cp connections.db.bak data/connections.db
+   cp -r certs.bak/* certs/
+   cp env.bak .env
+   ```
+6. 更新 DNS 解析，将域名指向新服务器 IP
+7. 启动服务：`node server/index.js` 或通过 systemd 启动
+
+### 3. DNS 切换注意事项
+
+- DNS 生效需要时间（通常几分钟到几小时），建议在旧服务器停止前先在新服务器启动并测试
+- 可以用 `curl -sk https://your-domain.com/meta.json` 验证新服务器是否正常
+- 确认新服务器正常后，再停止旧服务器
+
+---
+
+## 已修复的关键问题
+
+以下问题在实际部署中遇到过，已在代码中修复，换服务器部署时不再需要手动修改：
+
+### 1. API 响应 `msg` 字段格式
+
+- **问题：** 飞书 SDK 期望 `msg` 是**纯字符串**，但代码返回的是 `{"zh":"成功","en":"success"}` 对象
+- **错误表现：** `json unmarshal err: ReadString: expects " or n, but found {`
+- **修复位置：** `server/routes/connections.js`、`table-meta.js`、`records.js`、`index.js`
+- **修复方式：** 所有 `msg` 字段改为纯字符串（成功时 `""`，错误时直接中文字符串）
+
+### 2. 前端点"下一步"无法加载数据库列表
+
+- **问题：** `ConnectionStep` 点击"下一步"时只传了表单值（没有 `id`），`TableStep` 检查 `!connection.id` 后直接跳过，不发起 API 请求
+- **错误表现：** 选择数据库和表时显示 "No data"，Network 中没有 `/api/connections/.../databases` 请求
+- **修复位置：** `client/src/steps/ConnectionStep.tsx` → `handleNext` 方法
+- **修复方式：** 测试连接成功后，先调用 `saveConnection` 获取 `id`，再传给下一步
+
+### 3. 数据库下拉框不自动选中
+
+- **问题：** 用户在 Step 1 未填写"默认数据库"时，`selectedDb` 为空，不会自动选择唯一的数据库
+- **修复位置：** `client/src/steps/TableStep.tsx` → `loadDatabases` 方法
+- **修复方式：** 只有一个数据库时自动选中；改用 Ant Design `options` 属性渲染下拉项（更可靠）
 
 ---
 
@@ -505,7 +343,7 @@ New-NetFirewallRule -DisplayName "HTTPS" -Direction Inbound -Protocol TCP -Local
 
 1. 打开一个拥有管理权限的飞书多维表格
 2. 左下角进入「连接器」页面，点击「从其他数据源同步」
-3. 点击「自定义同步应用」，在「应用服务地址」中填入你的服务地址（如 `https://your-domain.com`）
+3. 点击「自定义同步应用」，在「应用服务地址」中填入你的 HTTPS 地址（如 `https://your-domain.com:3001`）
 4. 调试模式下，Verification Token 填入你的 `SECRET_KEY`
 5. 点击运行即可看到前端配置界面
 
@@ -525,11 +363,14 @@ New-NetFirewallRule -DisplayName "HTTPS" -Direction Inbound -Protocol TCP -Local
 
 ## 常见问题
 
+**Q: 飞书提示"无法获取服务信息"**
+A: 证书不受信任（自签名证书）或 DNS 未正确解析。必须使用正式签名的 SSL 证书，并确保域名 A 记录指向正确的 IP。
+
 **Q: 连接 MySQL 报错 `ER_ACCESS_DENIED_ERROR`**
 A: 检查用户名密码是否正确，确认 MySQL 用户有远程连接权限：`GRANT ALL ON *.* TO 'user'@'%' IDENTIFIED BY 'password';`
 
 **Q: 飞书调试时前端页面空白**
-A: 检查 meta.json 中的 `dataSourceConfigUiUri` 是否为正确的 HTTPS 地址，确保前端已构建并可通过该地址访问。
+A: 检查 meta.json 中的 `dataSourceConfigUiUri` 是否为正确的 HTTPS 地址，确保前端已构建并可通过该地址访问。同时检查浏览器控制台是否有 Mixed Content 拦截警告。
 
 **Q: 签名验证失败**
 A: 确认后端 `SECRET_KEY` 与飞书调试入口填写的 Verification Token 一致。
